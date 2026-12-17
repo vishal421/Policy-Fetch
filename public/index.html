@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Prisma Browser Policy Exporter</title>
+<title>Prisma Access Policy Exporter</title>
 <style>
   :root {
     --bg: #f4f6f9; --card: #ffffff; --text: #17202e; --muted: #5d6b7e;
@@ -78,14 +78,17 @@
   th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
   th { background: var(--bg); position: sticky; top: 0; }
   tr:last-child td { border-bottom: 0; }
+  .checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 4px 12px; }
+  .checks label { font-weight: 400; margin: 0; display: flex; gap: 8px; align-items: center; cursor: pointer; }
+  .checks input { width: auto; }
   .note { color: var(--muted); font-size: 0.85rem; margin-top: 8px; }
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <main>
-  <h1>Prisma Browser Policy Exporter</h1>
-  <p class="sub">Generate a bearer token, pull every Security rule, and download it as an Excel file.</p>
+  <h1>Prisma Access Policy Exporter</h1>
+  <p class="sub">Generate a bearer token, pull the security rules, and download them as an Excel file.</p>
 
   <form id="form" class="card" autocomplete="off">
     <label for="clientId">Service account <span class="hint">(Client ID)</span></label>
@@ -100,11 +103,32 @@
     <label for="tsg">TSG ID</label>
     <input id="tsg" required inputmode="numeric" placeholder="1234567890" spellcheck="false">
 
-    <label for="version">Configuration version</label>
-    <select id="version">
-      <option value="active">Active (published)</option>
-      <option value="draft">Draft</option>
+    <label for="source">Policy source</label>
+    <select id="source">
+      <option value="scm">Prisma Access security rules (Strata Cloud Manager)</option>
+      <option value="browser">Prisma Access Browser security policy</option>
     </select>
+
+    <div id="scmOpts">
+      <label>Folders <span class="hint">(Mobile Users is the GlobalProtect mobile user policy)</span></label>
+      <div class="checks" id="folders">
+        <label><input type="checkbox" value="Mobile Users" checked> Mobile Users</label>
+        <label><input type="checkbox" value="Mobile Users Container"> Mobile Users Container</label>
+        <label><input type="checkbox" value="Mobile Users Explicit Proxy"> Mobile Users Explicit Proxy</label>
+        <label><input type="checkbox" value="Remote Networks"> Remote Networks</label>
+        <label><input type="checkbox" value="Service Connections"> Service Connections</label>
+        <label><input type="checkbox" value="Shared"> Shared</label>
+      </div>
+      <div class="note">Pre and post rulebases are both exported for every folder you tick.</div>
+    </div>
+
+    <div id="browserOpts" hidden>
+      <label for="version">Configuration version</label>
+      <select id="version">
+        <option value="active">Active (published)</option>
+        <option value="draft">Draft</option>
+      </select>
+    </div>
 
     <button class="primary" id="go" type="submit">Generate token &amp; fetch rules</button>
     <div class="error" id="error" hidden role="alert"></div>
@@ -134,7 +158,7 @@
     <div class="note" id="resultNote"></div>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>#</th><th>Rule</th><th>Section</th><th>Mode</th><th>Controls</th></tr></thead>
+        <thead><tr id="thead"></tr></thead>
         <tbody id="rows"></tbody>
       </table>
     </div>
@@ -146,6 +170,12 @@
   const $ = (id) => document.getElementById(id);
   let bearer = null;   // held in memory only
   let jobId = null;
+
+  $('source').onchange = () => {
+    const scm = $('source').value === 'scm';
+    $('scmOpts').hidden = !scm;
+    $('browserOpts').hidden = scm;
+  };
 
   $('toggle').onclick = () => {
     const s = $('secret');
@@ -217,7 +247,14 @@
 
       // 2 + 3. fetch rules and build Excel (server side, using the token)
       setStep(2, 'active');
-      const j = await post('/api/jobs', { token: bearer, configurationVersion: $('version').value });
+      const folders = [...document.querySelectorAll('#folders input:checked')].map((c) => c.value);
+      if ($('source').value === 'scm' && !folders.length) throw new Error('Tick at least one folder.');
+      const j = await post('/api/jobs', {
+        token: bearer,
+        source: $('source').value,
+        folders,
+        configurationVersion: $('version').value,
+      });
       jobId = j.jobId;
       await poll();
     } catch (err) {
@@ -261,13 +298,21 @@
   function renderResult(s) {
     $('resultTitle').textContent = `${s.ruleCount} security rule${s.ruleCount === 1 ? '' : 's'} exported`;
     $('resultNote').textContent = s.failed
-      ? `${s.failed} rule(s) could not be loaded. Details are on the "Export Info" sheet.`
-      : 'Workbook has sheets: Security Rules, Controls, Export Info. Files are kept on the server for 15 minutes.';
+      ? `${s.failed} request(s) failed. Details are on the "Export Info" sheet.`
+      : 'Files are kept on the server for 15 minutes. The preview shows the first 100 rules; the Excel has all of them.';
     const tbody = $('rows');
     tbody.textContent = '';
-    for (const r of s.preview || []) {
+    const head = $('thead');
+    head.textContent = '';
+    const p = s.preview || { columns: [], rows: [] };
+    p.columns.forEach((c) => {
+      const th = document.createElement('th');
+      th.textContent = c;
+      head.appendChild(th);
+    });
+    for (const row of p.rows) {
       const tr = document.createElement('tr');
-      [r.order, r.name, r.section || '—', r.mode, r.controls].forEach((v) => {
+      row.forEach((v) => {
         const td = document.createElement('td');
         td.textContent = v;                              // textContent: safe against injected markup
         tr.appendChild(td);
